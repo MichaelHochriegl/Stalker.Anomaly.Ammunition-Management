@@ -1,0 +1,81 @@
+-- Load with RAX before the new-game screen. The actor and save are not available here.
+-- Only change the weapon's completed ammo row. RAX resets the image rectangles
+-- from the unchanged XML anchors whenever the item changes.
+local function heading(panel,text)
+    local label=panel.ammo_txt
+    local pos=label:GetWndPos()
+    if not panel.amgt_heading then
+        panel.amgt_heading={x=pos.x,y=pos.y,w=label:GetWidth(),h=label:GetHeight()}
+    end
+    local original=label:GetText()
+    local cap=panel.ammo_cap:TextControl()
+    local title=cap.GetText and cap:GetText()
+    local x=pos.x
+    if title and title~="" then
+        -- Measure the localized caption in the same font as the value.
+        label:SetText(title)
+        label:AdjustWidthToText()
+        x=panel.ammo_cap:GetWndPos().x+label:GetWidth()+8*utils_xml.screen_ratio()
+    end
+    label:SetText(text)
+    label:AdjustWidthToText()
+    if x+label:GetWidth()>panel.ammo:GetWidth() then
+        label:SetText(original)
+        label:AdjustWidthToText()
+    end
+    label:SetWndPos(vector2():set(x,pos.y))
+end
+
+local function arrange(panel)
+    local saved=panel.amgt_heading
+    if saved then
+        panel.ammo_txt:SetWndSize(vector2():set(saved.w,saved.h))
+        panel.ammo_txt:SetWndPos(vector2():set(saved.x,saved.y))
+        panel.amgt_heading=nil
+    end
+    local rax=rawget(_G,"aaa_rax_icon_override_mcm")
+    local ini=rax and rax.icon_override
+    if not ini or not panel.section or not panel.ammo_ico_temp then return end
+    local ammo=utils_item.get_ammo(panel.section,panel.id,nil)
+    if not ammo then return end
+    local images,loads={},{}
+    local calibre,top,height
+    for i=1,12 do
+        local image=panel.ammo_ico_temp[i]
+        if image and image:IsShown() then
+            local sec,anchor=ammo[i],panel.ammo_ico[i]
+            if not sec or not anchor or utils_xml.get_icons_texture(sec)~="ui\\amgt_cartridges" then return end
+            local family=ini:r_string_ex(sec,"amgt_calibre")
+            local load=ini:r_string_ex(sec,"amgt_load")
+            if not family or not load then return end
+            loads[#loads+1]=(family==calibre and "" or family.." ")..load
+            calibre=family
+            top=top or anchor:GetWndPos().y
+            height=height or anchor:GetHeight()
+            images[#images+1]=image
+        end
+    end
+    if not calibre then return end
+    local x=math.max(0,panel.ammo_cap:GetWndPos().x)
+    local ratio=utils_xml.screen_ratio()
+    local gap=8*ratio
+    local available=panel.ammo:GetWidth()-x-gap*(#images-1)
+    local size=math.min(50,height,available/(#images*ratio))
+    if size<24 then return end
+    local y=top+(height-size)/2
+    for _,image in ipairs(images) do
+        image:SetWndSize(vector2():set(size*ratio,size))
+        image:SetWndPos(vector2():set(x,y))
+        x=x+size*ratio+gap
+    end
+    heading(panel,(table.concat(loads," / "):gsub("_"," ")))
+end
+
+local cls=utils_ui.UIInfoItem
+local original=cls and cls.Sync_Finale
+if original then
+    cls.Sync_Finale=function(self,finish,above,row,...)
+        if finish and row and rawequal(row,self.ammo) then arrange(self) end
+        return original(self,finish,above,row,...)
+    end
+end

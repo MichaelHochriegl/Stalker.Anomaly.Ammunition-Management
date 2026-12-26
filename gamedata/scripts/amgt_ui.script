@@ -1,0 +1,135 @@
+local cfg,boxes,store=amgt_config,amgt_boxes,amgt_store
+local menu,busy
+local function reset() menu=nil end
+local function visible(p,op)
+    if not p then return false end
+    local n=p.by_id[p.id].n
+    if op=="pack" then return not p.boxed and cfg.accepts(p.d.shell,p.sec) end
+    if op=="packet" then return p.boxed and n>p.d.native end
+    if op=="split" then return not p.boxed and n>1 end
+    if op=="merge" then return not p.boxed and #p.loose>1 end
+    if op=="combine" then return p.boxed and #p.boxes>1 end
+    if op=="fill" then return p.boxed and #p.loose>0 and n<p.d.capacity end
+    return op=="unpack" and p.boxed
+end
+
+local function execute(p,op,target)
+    if busy then return end
+    busy=true
+    reset()
+    local ok,done,msg=pcall(boxes.run,p,op=="combine" and "merge" or op,target)
+    busy=false
+    if not ok then
+        printf("! Ammunition Management: %s",tostring(done))
+        done=false
+    end
+    if done then
+        if db.actor.get_total_weight_force_update then db.actor:get_total_weight_force_update() end
+        local gui=ui_inventory.GUI
+        -- A child on a native stack caches its count. Rebuild only on explicit
+        -- consolidation. It can reunite an intentionally split packet.
+        if op=="merge" and gui.IMode_ResetInventories then gui:IMode_ResetInventories() end
+        gui:On_Item_Update()
+        if cfg.world.debug then printf("Ammunition Management: %s %s #%d",op,p.sec,p.id) end
+    end
+    if (msg or not done) and actor_menu and actor_menu.set_msg then
+        actor_menu.set_msg(1,game.translate_string("st_amgt_"..(msg or "failed")),3)
+    end
+    return done
+end
+
+local function install_action(op)
+    rax_dynamic_custom_functor.add_functor("amgt_"..op,"st_amgt_"..op,
+        function(obj,bag,mode)
+            if bag~="actor_bag" or (mode~="inventory" and mode~="loot") then return false end
+            local sec=obj:section()
+            if not cfg.cartons[sec] and not cfg.ammo(sec) then return false end
+            local tick=time_global()
+            if not menu or menu.id~=obj:id() or menu.tick~=tick then
+                menu={id=obj:id(),tick=tick,mode=mode,plan=boxes.inspect(obj)}
+            end
+            return visible(menu.plan,op)
+        end,
+        function(obj,bag,mode)
+            local captured=menu
+            reset()
+            if not captured or captured.mode~=mode or bag~="actor_bag" then return end
+            local p=boxes.inspect(obj)
+            if boxes.same(captured.plan,p) and visible(p,op) then return execute(p,op) end
+        end)
+end
+
+local function drag(a,b,from,to)
+    if not a or not b or from~=EDDListType.iActorBag or to~=from then return end
+    if not cfg.ammo(a:section()) or not cfg.cartons[b:section()] then return end
+    local p=boxes.inspect(a)
+    local dest=p and p.by_id[b:id()]
+    if dest and dest.box and rawequal(dest.object,b) and dest.n<p.d.capacity then
+        execute(p,"fill",b:id())
+    end
+end
+
+-- Utjan's separate bottom caption would obscure the printed calibre. Clear
+-- any pooled caption from the last item, leaving the live round counter alone.
+local function hide(windows)
+    if windows then
+        for _,window in pairs(windows) do window:Show(false) end
+    end
+end
+
+local function presentation()
+    local info=rawget(_G,"z_item_icon_info")
+    local caption=info and info.Add_Ammo_Short_Name_Text
+    if type(caption)=="function" then
+        info.Add_Ammo_Short_Name_Text=function(self,xml,obj,sec,...)
+            if cfg.has_sprite(sec) and utils_xml.get_icons_texture(sec)=="ui\\amgt_cartridges" then
+                hide(self.ammo_name)
+                hide(self.ammo_name_bg)
+                return
+            end
+            return caption(self,xml,obj,sec,...)
+        end
+    end
+    local cls=utils_ui.UICellItem
+    local counter=cls.Add_Counter
+    cls.Add_Counter=function(self,xml,obj,sec,...)
+        if obj then amgt_loose.updated(self,obj,sec) end
+        local result=counter(self,xml,obj,sec,...)
+        if self.showcase~=0 or not obj or not cfg.cartons[sec] then return result end
+        local r=store.read(obj:id(),sec)
+        if not self.cnt then
+            self.cnt=(xml or self:GetXML()):InitStatic(self.path..":"..self.cx..":cnt",self.cell)
+        end
+        self.cnt:TextControl():SetText(r and (r.n.."/"..cfg.ammo(r.sec).capacity) or "?")
+        self.cnt:Show(true)
+        return result
+    end
+    local name=ui_item.get_obj_name
+    ui_item.get_obj_name=function(obj,...)
+        local label=name(obj,...)
+        if obj and cfg.cartons[obj:section()] then
+            local r=store.read(obj:id(),obj:section())
+            if not r then return label.." [?]" end
+            local cap=cfg.ammo(r.sec).capacity
+            local kind=r.n>=cap and "full" or "partial_box"
+            return string.format("%s [%s %d/%d]",ui_item.get_sec_name(r.sec),
+                game.translate_string("st_amgt_"..kind),r.n,cap)
+        end
+        return label
+    end
+    local desc=ui_item.get_obj_desc
+    ui_item.get_obj_desc=function(obj,...)
+        local text=desc(obj,...)
+        local d=obj and cfg.ammo(obj:section())
+        if not d then return text end
+        return string.format(game.translate_string("st_amgt_limits"),d.loose,d.capacity).."\\n"..text
+    end
+end
+
+function start()
+    for _,op in ipairs({"pack","fill","unpack","packet","split","merge","combine"}) do install_action(op) end
+    RegisterScriptCallback("GUI_on_hide",reset)
+    RegisterScriptCallback("load_state",reset)
+    RegisterScriptCallback("ActorMenu_on_item_drag_drop",drag)
+    presentation()
+end

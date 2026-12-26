@@ -1,0 +1,30 @@
+; Tare in kg and cost in RU. Cargo mass and value are added dynamically.
+[amgt_carton]:identity_immunities
+$spawn = "devices\amgt_carton"
+GroupControlSection = spawn_group
+class = II_ATTCH
+cform = skeleton
+kind = w_ammo
+visual = dynamics\weapons\wpn_ammo\ammo_9x19_fmj.ogf
+description = st_amgt_desc
+inv_name = st_amgt_carton
+inv_name_short = st_amgt_carton
+inv_weight = 0.045
+cost = 120
+; Fallback only for legacy untyped shells. Active boxes use their own original ammo icon.
+icons_texture = ui\grok_bo_ammo_icons.dds
+inv_grid_x = 64
+inv_grid_y = 0
+inv_grid_width = 2
+inv_grid_height = 1
+inv_grid_scale = 1
+dont_stack = true
+can_trade = true
+use_condition = false
+quest_item = false
+belt = false
+auto_attach = false
+attach_bone_name = bip01_r_hand
+attach_angle_offset = 0,0,0
+attach_position_offset = 0,0,0
+tier = 1

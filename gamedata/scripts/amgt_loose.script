@@ -1,0 +1,104 @@
+-- Keep physical packets intact. A cell holds a bounded set of exact IDs.
+local cfg=amgt_config
+local function room(ci,n,cap)
+    local obj=ci.ID and level.object_by_id(ci.ID)
+    if not obj or obj:section()~=ci.section then return false end
+    n=n+obj:ammo_get_count()
+    if n>cap then return false end
+    for _,count in pairs(ci.childs or {}) do
+        n=n+count
+        if n>cap then return false end
+    end
+    return true
+end
+
+-- UICellItem:Update already knows the changed cell. Index only cells that
+-- could accept another packet. Never walk every packet in a trader's stock.
+function updated(ci,obj,sec)
+    local cc=ci.container
+    if not cc or not ci.indx or not ci.ID or ci.showcase~=0 then return end
+    local d=cfg.ammo(sec)
+    if not d then return end
+    local used=obj:ammo_get_count()
+    if ci.childs then
+        for id,count in pairs(ci.childs) do
+            local child=level.object_by_id(id)
+            if child and child:section()==sec then
+                count=child:ammo_get_count()
+                ci.childs[id]=count
+            end
+            used=used+count
+        end
+    end
+    cc.amgt_open=cc.amgt_open or {}
+    local index=cc.amgt_open[sec] or {}
+    cc.amgt_open[sec]=index
+    index[ci.indx]=used<d.loose and ci.ID or nil
+end
+
+local function total(it)
+    local n=0
+    for _,id in ipairs(it.ids) do
+        local obj=level.object_by_id(id)
+        if not obj or obj:section()~=it.sec then return math.huge end
+        n=n+obj:ammo_get_count()
+    end
+    return n
+end
+
+function install()
+    local cc=utils_ui.UICellContainer
+    local reset=cc.Reset
+    if reset then
+        cc.Reset=function(self,...)
+            self.amgt_open=nil
+            return reset(self,...)
+        end
+    end
+    local find=cc.FindSimilar
+    cc.FindSimilar=function(self,obj,sec,...)
+        local key=obj and obj:section() or sec
+        if cfg.cartons[key] then return false end
+        local first=find(self,obj,sec,...)
+        if not first or not obj or not first.ID then return first end
+        local d=cfg.ammo(key)
+        if not d then return first end
+        local n=obj:ammo_get_count()
+        local split=amgt_store.separate
+        if split[obj:id()]==key then return false end
+        if split[first.ID]~=key and room(first,n,d.loose) then return first end
+        -- GetCell_SEC often returns a full cell. Stay in the same section index.
+        local index=self.amgt_open and self.amgt_open[key]
+        local live=self.indx_sec and self.indx_sec[key]
+        if not index or not live then return false end
+        local access=amgt_grid.module("access")
+        for idx,id in pairs(index) do
+            local ci=self.cell[idx]
+            if live[id]~=idx or not ci or ci.ID~=id or ci.section~=key then
+                index[idx]=nil
+            elseif split[id]~=key and not rawequal(ci,first)
+                and room(ci,n,d.loose) and (not access or access.stackable(obj:id(),id,key))
+                and (not self.ValidateSimilar or self:ValidateSimilar(level.object_by_id(id),key)) then
+                return ci
+            end
+        end
+        return false
+    end
+    local cases=amgt_grid.module("cases")
+    if cases and cases.stack_target then
+        local target=cases.stack_target
+        cases.stack_target=function(b,it,...)
+            local dest=target(b,it,...)
+            local d=dest and cfg.ammo(it.sec)
+            if d and total(dest)+total(it)>d.loose then return end
+            return dest
+        end
+    end
+    -- Pickup aggregation can immediately destroy a freshly split ID or convert
+    -- its quality. The UI stacks it instead. Leave NPCs and components alone.
+    local original=item_weapon.ammo_aggregation
+    item_weapon.ammo_aggregation=function(obj,npc,...)
+        if obj and (not npc or npc:id()==db.actor:id()) and cfg.ammo(obj:section()) then return true end
+        return original(obj,npc,...)
+    end
+end

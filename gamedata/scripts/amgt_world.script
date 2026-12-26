@@ -1,0 +1,82 @@
+local cfg,store,boxes=amgt_config,amgt_store,amgt_boxes
+local function permitted(r,profile)
+    if not r or SYS_GetParam(1,r.sec,"can_trade",true)==false then return false end
+    local ini=profile.cfg and trade_manager.get_trade_cfg(profile.cfg)
+    if ini and profile.list and ini:line_exist(profile.list,r.sec) then
+        return ini:r_string_ex(profile.list,r.sec)~=nil
+    end
+    return true
+end
+local function price(_,obj,profile,cost,ret)
+    if not obj or not profile or not ret or not cfg.cartons[obj:section()] then return end
+    local r=store.read(obj:id(),obj:section())
+    if not permitted(r,profile) then ret.new_cost=0; return end
+    -- Free packaging must never print money when players sell one-round boxes.
+    local tare=profile.mode==2 and cfg.cartons[r.shell].cost or 0
+    ret.new_cost=math.floor((cfg.ammo(r.sec).price*r.n+tare)*(profile.discount or 1))
+end
+
+local function restock(npc)
+    local limit=cfg.world.packed_stock or 0
+    if limit==0 or not npc or not npc:alive() then return end
+    local id=npc:id()
+    local profile={mode=2,cfg=trade_manager.get_trade_profile(id,"cfg_ltx"),
+        list=trade_manager.get_trade_profile(id,"current_sell_condition")}
+    if not profile.cfg or not profile.list then return end
+    local first,choices={},{}
+    npc:iterate_inventory(function(_,o)
+        local sec=o:section()
+        local d=cfg.ammo(sec)
+        if cfg.cartons[sec] then limit=limit-1 end
+        if d and d.native>1 and o:ammo_get_count()==d.native and utils_item.get_item_trade_status(o,profile)==4 then
+            -- Leave at least one full loose packet of this exact variant.
+            if first[sec] then choices[#choices+1]=o else first[sec]=true end
+        end
+    end,nil)
+    for _,obj in ipairs(choices) do
+        if limit<=0 then break end
+        if boxes.stock(npc,obj) then limit=limit-1 end
+    end
+end
+
+-- Shadow the helper only in the two loot namespaces. The selected GAMMA
+-- branches request explicit quantities and do not consume the return value.
+local function loot(ns,kind)
+    local chance=cfg.world[kind] or 0
+    if chance==0 then return end
+    local original=ns.alife_create_item or alife_create_item
+    ns.alife_create_item=function(sec,owner,t,...)
+        local n=type(t)=="table" and t.ammo
+        if type(n)=="number" and n>=1 and n%1==0 and owner and type(owner.id)=="function"
+            and cfg.ammo(sec) and n<=cfg.ammo(sec).capacity and owner:id()~=db.actor:id()
+            and (kind=="stash" and IsInvbox(owner) or kind=="corpse" and not owner:alive())
+            and not sec:find("_bad$") and not sec:find("_verybad$") and not sec:find("_self$")
+            and (owner:id()*31+#sec*17+n*13)%100<chance then
+            local se=boxes.carton(owner,sec,n)
+            if se then return {se} end
+        end
+        return original(sec,owner,t,...)
+    end
+end
+
+function start()
+    RegisterScriptCallback("on_get_item_cost",price)
+    RegisterScriptCallback("trader_on_restock",restock)
+    local cell=utils_ui.UICellItem
+    local check=cell.Check_TradeMode
+    cell.Check_TradeMode=function(self,obj,sec,...)
+        local hidden=check(self,obj,sec,...)
+        local profile=self.container and self.container.trade_profile
+        if not hidden and obj and cfg.cartons[sec] and profile and self.showcase==0
+            and not permitted(store.read(obj:id(),sec),profile) then
+            if profile.mode==2 then return true end
+            self.flags.no_trade=true
+            self.flags.note=1
+            self.flags.note_str=game.translate_string("st_no_trade_tip_1")
+            self.flags.value,self.flags.value_str=nil,nil
+        end
+        return hidden
+    end
+    loot(treasure_manager,"stash")
+    loot(death_manager,"corpse")
+end

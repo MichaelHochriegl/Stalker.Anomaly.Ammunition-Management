@@ -1,0 +1,13 @@
+local VERSION="0.1.0-alpha.5"
+local installed=false
+function on_game_start()
+    if installed then return end
+    installed=true
+    amgt_config.init()
+    amgt_store.start()
+    amgt_loose.install()
+    amgt_icons.start()
+    amgt_ui.start()
+    amgt_world.start()
+    printf("[Ammunition Management] v%s ready",VERSION)
+end

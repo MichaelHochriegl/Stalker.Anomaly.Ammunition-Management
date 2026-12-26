@@ -1,0 +1,75 @@
+-- Optional modules are probed via rawget to avoid Anomaly namespace auto-load.
+local families, overrides, cache, shells, variants = {}, {}, {}, {}, {}
+cartons = {}
+world = {}
+local function lines(file, section, fn)
+    if not file:section_exist(section) then return end
+    for i=0,file:line_count(section)-1 do
+        local ok,k,v=file:r_line(section,i,"","")
+        if ok and k and v then fn(k,v) end
+    end
+end
+
+local function capacities(t)
+    return function(k,v)
+        local a,b=v:match("^%s*(%d+)%s*,%s*(%d+)%s*$")
+        a,b=tonumber(a),tonumber(b)
+        if a and a>=1 and b>=1 and a<=500 and b<=500 then
+            t[k]={a,b}
+        else
+            printf("! Ammunition Management: invalid limits for %s",k)
+        end
+    end
+end
+
+function init()
+    local ini=ini_file("ammunition_management\\settings.ltx")
+    lines(ini,"calibres",capacities(families))
+    lines(ini,"overrides",capacities(overrides))
+    lines(ini,"cartons",function(sec,v)
+        if SYS_GetParam(0,sec,"class")~="II_ATTCH" then return end
+        local allowed={}
+        for name in v:gmatch("[^,%s]+") do allowed[name]=true end
+        cartons[sec]={allowed=allowed,tare=SYS_GetParam(2,sec,"inv_weight"),cost=SYS_GetParam(2,sec,"cost")}
+    end)
+    local base=assert(cartons.amgt_carton,"missing Ammunition Management carton definition")
+    lines(ini_file("ammunition_management\\variants.ltx"),"variants",function(shell,sec)
+        variants[sec]=shell
+        cartons[shell]={source=sec,tare=base.tare,cost=base.cost,allowed=base.allowed}
+    end)
+    lines(ini,"packaging",function(k,v) shells[k]=v end)
+    lines(ini,"world",function(k,v)
+        local limit=(k=="stash" or k=="corpse") and 100 or 5
+        world[k]=math.min(limit,math.max(0,math.floor(tonumber(v) or 0)))
+        if k=="debug" then world.debug=v=="true" end
+    end)
+end
+
+function has_sprite(sec)
+    return variants[sec]~=nil
+end
+
+function ammo(sec)
+    if not sec or cartons[sec] then return end
+    if cache[sec]~=nil then return cache[sec] or nil end
+    cache[sec]=false
+    if not ini_sys:section_exist(sec) then return end
+    local family=SYS_GetParam(0,sec,"amgt_family")
+    local limits=overrides[sec] or families[family]
+    if not limits then return end
+    local class=SYS_GetParam(0,sec,"class")
+    if (class~="AMMO" and class~="AMMO_S") or SYS_GetParam(1,sec,"is_component",false)
+        or SYS_GetParam(1,sec,"quest_item",false) or SYS_GetParam(1,sec,"grenade_ammo",false) then return end
+    local n=SYS_GetParam(2,sec,"box_size",0)
+    local mass,price=SYS_GetParam(2,sec,"inv_weight"),SYS_GetParam(2,sec,"cost")
+    if n<1 or n>500 or not mass or not price then return end
+    local data={family=family,shell=shells[sec] or shells[family] or variants[sec] or "amgt_carton",native=n,loose=math.max(limits[1],n),capacity=limits[2],
+        mass=mass/n,price=price/n}
+    cache[sec]=data
+    return data
+end
+
+function accepts(shell,sec)
+    local rule,d=cartons[shell],ammo(sec)
+    return rule and d and (not rule.source or rule.source==sec) and (rule.allowed["*"] or rule.allowed[d.family])
+end

@@ -1,0 +1,54 @@
+-- Deliberately isolated from weapon access and the optional Sections layout.
+function module(s)
+    return rawget(_G,"inventory_tetris_"..s) or rawget(_G,"pack_grid_"..s)
+end
+
+function allowed(id,sec)
+    local storage,access,tx=module("storage"),module("access"),module("transfer")
+    local containers=module("containers")
+    local loot=module("loot")
+    return not (loot and loot.requested(id) or storage and storage.pinned(id) or tx and tx.moving_item(id)
+        or access and access.consuming(id,sec) or containers and containers.locked(id))
+end
+
+function snapshot()
+    local gui=ui_inventory.GUI
+    if not gui or (gui.mode~="inventory" and gui.mode~="loot") or not db.actor:alive() then return end
+    local cc=gui.CC.actor_bag
+    local s=cc and (cc.inventory_tetris_state or cc.pack_grid_state)
+    local tx,access,bag=module("transfer"),module("access"),module("inventory")
+    local dist,pickups=module("distribution"),module("pickups")
+    local mag=rawget(_G,"magazines")
+    if not cc or cc.sorter or cc.deferred or gui.update_info or gui.tg_info
+        or dist and dist.pending() or pickups and pickups.received()
+        or tx and tx.busy() or access and access.magazine_busy()
+        or mag and (mag.action_in_progress and mag.action_in_progress() or mag.is_loading_mag and mag.is_loading_mag())
+        or gui.possible_kind and not gui.possible_kind.s_all then return end
+    if s and s.live then
+        if not bag or s.syncing or s.staged or s.partial or s.review or not s.board or bag.initializing(gui) then return end
+        local items,stable=bag.snapshot()
+        if not bag.current(s,items,stable) then return end
+        return items,s.board
+    end
+    if bag and (not access or access.active()) then return end
+    local items={}
+    db.actor:iterate_ruck(function(_,o) items[o:id()]=o end,nil)
+    return items,false
+end
+
+function room(b,sec,w,n)
+    if not b or n==0 then return true end
+    -- Reserve independent cells in the backpack. Never depend on freed donor
+    -- cells, an automatic merge, a rig permission or a filtered placement.
+    local layout=module("layout")
+    local item={sec=sec,w=w,h=1}
+    for y=1,b.rows do
+        for x=1,b.cols do
+            if layout.fits(b,item,x,y,false,false) then
+                n=n-1
+                if n==0 then return true end
+            end
+        end
+    end
+    return false
+end

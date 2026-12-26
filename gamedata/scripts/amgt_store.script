@@ -1,0 +1,96 @@
+-- Only server destruction retires an ID. Net destroy also occurs when streaming.
+local cfg=amgt_config
+local boxes,blocked,unreadable={},false,nil
+separate={}
+local issued={}
+-- The server owns spawned rounds immediately. Until the client catches up
+-- the apparent free space on the next menu can be stale.
+function receipt(se)
+    if db.actor and se.parent_id==db.actor:id() then issued[se.id]=se:section_name() end
+end
+function settled(items)
+    for id,sec in pairs(issued) do
+        local se=alife_object(id)
+        if se and se.parent_id==db.actor:id() and se:section_name()==sec
+            and not (items[id] and items[id]:section()==sec) then return false end
+        issued[id]=nil
+    end
+    return true
+end
+local function load(data)
+    local src=data.amgt_v1
+    issued={}
+    unreadable=src
+    boxes,separate,blocked={},{},false
+    if src==nil then return end
+    if type(src)~="table" or src.version~=1 or type(src.boxes)~="table" or type(src.split)~="table" then
+        blocked=true
+        printf("! Ammunition Management: unreadable data, operations disabled")
+        return
+    end
+    if src.issued~=nil and type(src.issued)~="table" then blocked=true; return end
+    for id,sec in pairs(src.issued or {}) do
+        if type(id)~="number" or id<0 or id>=65535 or math.floor(id)~=id or type(sec)~="string" then
+            blocked=true
+            return
+        end
+        issued[id]=sec
+    end
+    unreadable=nil
+    for id,r in pairs(src.boxes) do boxes[id]=r end
+    for id,sec in pairs(src.split) do separate[id]=sec end
+end
+local function save(data)
+    if blocked then data.amgt_v1=unreadable; return end
+    local dst={version=1,boxes={},split={},issued={}}
+    for id,sec in pairs(issued) do dst.issued[id]=sec end
+    for id,r in pairs(boxes) do dst.boxes[id]=r end
+    for id,sec in pairs(separate) do dst.split[id]=sec end
+    data.amgt_v1=dst
+end
+function enabled() return not blocked end
+function read(id,shell)
+    local r=boxes[id]
+    if not blocked and type(r)=="table" and r.shell==shell and type(r.sec)=="string"
+        and type(r.n)=="number" and r.n>0 and r.n<=65535 and r.n==math.floor(r.n)
+        and cfg.cartons[shell] and (not cfg.cartons[shell].source or cfg.cartons[shell].source==r.sec)
+        and cfg.ammo(r.sec) then return r end
+end
+function weight(obj)
+    if not obj then return end
+    local sec=obj:section()
+    if not cfg.cartons[sec] then return end
+    local r=read(obj:id(),sec)
+    if r then obj:set_weight(cfg.cartons[sec].tare+cfg.ammo(r.sec).mass*r.n) end
+end
+function write(id,shell,sec,n)
+    -- Replace, never mutate an existing saved record.
+    boxes[id]=n>0 and {shell=shell,sec=sec,n=n} or nil
+end
+function available(id) return not blocked and boxes[id]==nil end
+function start()
+    RegisterScriptCallback("save_state",save)
+    RegisterScriptCallback("load_state",load)
+    RegisterScriptCallback("server_entity_on_unregister",function(se)
+        if se then boxes[se.id],separate[se.id],issued[se.id]=nil,nil,nil end
+    end)
+    RegisterScriptCallback("actor_on_item_take",weight)
+    RegisterScriptCallback("game_object_on_net_spawn",function(obj)
+        if not obj or not cfg.cartons[obj:section()] then return end
+        local id=obj:id()
+        -- Base net_spawn precedes the inventory item's own initialization.
+        CreateTimeEvent("amgt_weight",tostring(id),0,function()
+            local live=level.object_by_id(id)
+            if live then weight(live) end
+            return true
+        end)
+    end)
+    RegisterScriptCallback("actor_on_first_update",function()
+        for id in pairs(boxes) do
+            if type(id)=="number" and id>=0 and id<65535 and id==math.floor(id) then
+                local o=level.object_by_id(id)
+                if o then weight(o) end
+            end
+        end
+    end)
+end

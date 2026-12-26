@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<string_table>
+<string id="st_amgt_carton"><text>Ammunition box</text></string>
+<string id="st_amgt_desc"><text>Right-click to unpack before reloading. Fill with more of the same ammunition or combine boxes. Discarded when empty. Pack loose rounds to make a new box for free.</text></string>
+<string id="st_amgt_pack"><text>Pack ammunition</text></string>
+<string id="st_amgt_unpack"><text>Unpack ammunition</text></string>
+<string id="st_amgt_fill"><text>Fill ammunition box</text></string>
+<string id="st_amgt_packet"><text>Unpack one loose packet</text></string>
+<string id="st_amgt_split"><text>Split loose packet in half</text></string>
+<string id="st_amgt_merge"><text>Consolidate loose ammunition</text></string>
+<string id="st_amgt_combine"><text>Consolidate ammunition boxes</text></string>
+<string id="st_amgt_limits"><text>Loose limit %d per cell. Box capacity %d.</text></string>
+<string id="st_amgt_full"><text>Full box</text></string>
+<string id="st_amgt_partial_box"><text>Box</text></string>
+<string id="st_amgt_space"><text>Make room in your backpack first. Unpacking reserves one square per native ammo packet.</text></string>
+<string id="st_amgt_partial"><text>Unpacking stopped. The remaining rounds are still in the box.</text></string>
+<string id="st_amgt_failed"><text>Cannot move these rounds. Check the box and your inventory.</text></string>
+</string_table>

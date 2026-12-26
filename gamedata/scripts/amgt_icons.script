@@ -1,0 +1,69 @@
+-- RAX reads ico_amgt_loose for the loose section. Read through to the
+-- merged system definition for the same variant's original box artwork.
+local cfg=amgt_config
+local images={}
+local function art(sec)
+    local shell=cfg.cartons[sec]
+    local src=shell and shell.source
+    if not src then return end
+    if images[sec] then return images[sec] end
+    if not ini_sys:section_exist(src) then return end
+    local a
+    repeat
+        a={texture=ini_sys:r_string_ex(src,"icons_texture") or "ui\\ui_icon_equipment",
+            x=ini_sys:r_float_ex(src,"inv_grid_x"),y=ini_sys:r_float_ex(src,"inv_grid_y"),
+            w=ini_sys:r_float_ex(src,"inv_grid_width"),h=ini_sys:r_float_ex(src,"inv_grid_height")}
+        if not (a.x and a.y and a.w and a.h and a.w>0 and a.h>0) then return end
+        -- A few old-quality definitions inherit the HD texture but retain
+        -- standard coordinates. Some KS-23 coordinates exceed the stock sheet.
+        local path=a.texture:lower()
+        local limit=path:find("grok_bo_ammo_icons",1,true) and 4096 or path:find("ui_grip_ammo",1,true) and 2048
+        if a.h>=(ini_sys:r_float_ex(src,"inv_grid_scale") or 1)
+            and (not limit or ((a.x+a.w)*50<=limit and (a.y+a.h)*50<=limit)) then break end
+        local parent=src:gsub("_verybad$",""):gsub("_bad$",""):gsub("_self$","")
+        if parent==src or not ini_sys:section_exist(parent) then return end
+        src=parent
+    until false
+    images[sec]=a
+    return a
+end
+
+-- Looting Takes Time and the stock/GRIP lag reducer read raw box dimensions
+-- before RAX draws the 1x1 icon. Scope the lookup to their script environments.
+-- The reducer's factory can already be captured by Inventory Antifreeze.
+local function reserve_loose_cells(name)
+    local target=rawget(_G,name)
+    if not target then return end
+    local get=rawget(target,"SYS_GetParam")
+    target.SYS_GetParam=function(t,sec,key,...)
+        if t==2 and (key=="inv_grid_width" or key=="inv_grid_height" or key=="inv_grid_scale")
+            and cfg.ammo(sec) then return 1 end
+        return (get or SYS_GetParam)(t,sec,key,...)
+    end
+end
+
+function start()
+    local axis,texture=utils_xml.get_item_axis,utils_xml.get_icons_texture
+    utils_xml.get_icons_texture=function(sec,...)
+        local a=art(sec)
+        if a then return a.texture end
+        return texture(sec,...)
+    end
+    utils_xml.get_item_axis=function(sec,pitch,unpacked,...)
+        -- SortingPlus requests logical width/height with a pitch of one.
+        -- Draw and drag requests use the full source rectangle, even for
+        -- square Gauss artwork and GRIP's double-resolution textures.
+        if pitch~=1 then
+            local a=art(sec)
+            if a then
+                local k=pitch or 50
+                local x,y,w,h=a.x*k,a.y*k,a.w*k,a.h*k
+                if unpacked then return x,y,x+w,y+h end
+                return {x1=x,y1=y,x2=x+w,y2=y+h,w=w,h=h}
+            end
+        end
+        return axis(sec,pitch,unpacked,...)
+    end
+    reserve_loose_cells("zzzz_loot_searching")
+    reserve_loose_cells("seax_sortingplus_opt_sort_by_kind")
+end

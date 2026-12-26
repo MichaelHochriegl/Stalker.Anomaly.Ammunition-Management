@@ -1,0 +1,49 @@
+; Restart after changes. Whole rounds per cell and per refillable carton, 1..500.
+; The first number is raised to at least one original engine packet.
+; Prefixes are matched longest first when generating the DLTX patch.
+[calibres]
+9x18        = 60,150
+9x19        = 60,150
+9x21        = 54,135
+5.7x28      = 60,150
+4.6x30      = 60,150
+7.62x25     = 64,160
+11.43x23    = 42,105
+357         = 39,100
+5.45x39     = 60,150
+5.56x45     = 60,150
+7.62x39     = 40,100
+7.92x33     = 30,80
+9x39        = 42,105
+7.62x51     = 30,80
+7.62x54     = 30,80
+pkm         = 30,80
+12x70       = 20,50
+12x76       = 20,50
+20x70       = 20,50
+23x75       = 10,25
+23_eco      = 10,25
+12.7x55     = 20,50
+magnum_300  = 20,50
+338_federal = 20,50
+338_lapua   = 15,40
+50_bmg      = 15,40
+gauss       = 16,40
+
+; Exact section = loose limit, carton limit. E.g. ammo_9x19_ap = 45,120
+[overrides]
+
+; Shell section = comma separated family keys or * for universal
+[cartons]
+amgt_carton = *
+
+; Optional family or exact ammo section = carton section. Default is the variant-specific child of amgt_carton.
+[packaging]
+
+; Percent chance of packaging a fresh, eligible roll (0..100).
+; Trader setting is the maximum number of packaged lots per restock (0..5).
+[world]
+stash = 30
+corpse = 12
+packed_stock = 1
+debug = false

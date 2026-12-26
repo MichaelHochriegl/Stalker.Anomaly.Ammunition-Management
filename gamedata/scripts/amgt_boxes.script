@@ -1,0 +1,229 @@
+-- Real packets and serialized cartons share a synchronous mutation boundary.
+local cfg,store,grid=amgt_config,amgt_store,amgt_grid
+local function release(id)
+    if not pcall(alife_release_id,id) then
+        printf("! Ammunition Management: spent object #%d awaiting cleanup",id)
+    end
+end
+
+local function create(owner,sec,count)
+    local sim=alife()
+    local pos,lvi,gvi,id=owner:position(),owner:level_vertex_id(),owner:game_vertex_id(),owner:id()
+    local se
+    if count then se=sim:create_ammo(sec,pos,lvi,gvi,id,count)
+    else se=sim:create(sec,pos,lvi,gvi,id) end
+    if not se then return end
+    if se:section_name()~=sec or se.parent_id~=id then release(se.id); return end
+    store.receipt(se)
+    if alife_record then pcall(alife_record,se,true) end
+    return se
+end
+
+function carton(owner,sec,n)
+    local shell=cfg.ammo(sec).shell
+    if not store.enabled() or not cfg.accepts(shell,sec) or n<1 or n>cfg.ammo(sec).capacity then return end
+    local se=create(owner,shell)
+    if not se then return end
+    if not store.available(se.id) then release(se.id); return end
+    store.write(se.id,shell,sec,n)
+    return se
+end
+
+local function owned(obj,owner)
+    local parent,se=obj:parent(),alife_object(obj:id())
+    return parent and parent:id()==owner:id() and se and se.parent_id==owner:id()
+        and se:section_name()==obj:section() and rawequal(obj,level.object_by_id(obj:id()))
+end
+
+-- Bind one menu to the live actor, board, exact section and eligible donors.
+function inspect(obj)
+    if not obj or not store.enabled() then return end
+    local id,key=obj:id(),obj:section()
+    local r=store.read(id,key)
+    local sec=r and r.sec or key
+    local d=cfg.ammo(sec)
+    if not d then return end
+    local items,board=grid.snapshot()
+    if not items or not store.settled(items) or not rawequal(items[id],obj) then return end
+    local p={id=id,sec=sec,board=board,d=d,boxed=r~=nil,loose={},boxes={},by_id={}}
+    for k,o in pairs(items) do
+        local s=o:section()
+        local box=cfg.cartons[s] and store.read(k,s)
+        if (s==sec or box and box.sec==sec) and grid.allowed(k,s) and owned(o,db.actor) then
+            local n=box and box.n or o:ammo_get_count()
+            if n>0 and (box or (o:ammo_box_size()==d.native and n<=d.native)) then
+                local entry={id=k,key=s,n=n,box=box,object=o}
+                local list=box and p.boxes or p.loose
+                list[#list+1]=entry
+                p.by_id[k]=entry
+            end
+        end
+    end
+    if not p.by_id[id] then return end
+    local function priority(a,b)
+        if a.id==id or b.id==id then return a.id==id and b.id~=id end
+        if a.n~=b.n then return a.n>b.n end
+        return a.id<b.id
+    end
+    table.sort(p.loose,priority)
+    table.sort(p.boxes,priority)
+    return p
+end
+
+function same(old,p)
+    if not old or not p or old.id~=p.id or old.sec~=p.sec or not rawequal(old.board,p.board)
+        or #old.loose~=#p.loose or #old.boxes~=#p.boxes then return false end
+    for id,a in pairs(old.by_id) do
+        local b=p.by_id[id]
+        if not b or b.key~=a.key or b.n~=a.n or not rawequal(a.object,b.object)
+            or not rawequal(a.box,b.box) then return false end
+    end
+    return true
+end
+
+-- Stage and verify native writes before changing records or retiring IDs.
+local function commit(changes,sec)
+    local applied={}
+    local ok,err=pcall(function()
+        for e,n in pairs(changes) do
+            if not e.box then
+                applied[#applied+1]=e
+                e.object:ammo_set_count(n)
+                assert(e.object:ammo_get_count()==n,"round count write failed")
+            end
+        end
+    end)
+    if not ok then
+        for _,e in ipairs(applied) do
+            if e.object:ammo_get_count()~=e.n then e.object:ammo_set_count(e.n) end
+        end
+        printf("! Ammunition Management: rolled back %s",tostring(err))
+        return false
+    end
+    for e,n in pairs(changes) do
+        if e.box then store.write(e.id,e.key,sec,n) end
+    end
+    for e,n in pairs(changes) do
+        if n==0 then release(e.id)
+        elseif e.box then store.weight(e.object) end
+    end
+    return true
+end
+
+local function fill(p,target)
+    local capacity=p.d.capacity
+    if target then
+        if not target.box or not cfg.accepts(target.key,p.sec) then return false end
+        capacity=capacity-target.n
+    elseif not grid.room(p.board,p.d.shell,2,1) then return false,"space" end
+    local moved,changes=0,{}
+    for _,e in ipairs(p.loose) do
+        if moved>=capacity then break end
+        local n=math.min(e.n,capacity-moved)
+        changes[e]=e.n-n
+        moved=moved+n
+    end
+    if moved==0 then return false end
+    if target then
+        changes[target]=target.n+moved
+        return commit(changes,p.sec)
+    end
+    local se=carton(db.actor,p.sec,moved)
+    if not se then return false end
+    if not commit(changes,p.sec) then
+        store.write(se.id,p.d.shell,p.sec,0)
+        release(se.id)
+        return false
+    end
+    return true
+end
+
+local function consolidate(p)
+    local entries=p.boxed and p.boxes or p.loose
+    local cap=p.boxed and p.d.capacity or p.d.native
+    local changes={}
+    local last=#entries
+    for i,e in ipairs(entries) do
+        if not p.boxed or cfg.accepts(e.key,p.sec) then
+            local n=changes[e] or e.n
+            while n<cap and last>i do
+                local src=entries[last]
+                local left=changes[src] or src.n
+                local amount=math.min(cap-n,left)
+                changes[src],n=left-amount,n+amount
+                if changes[src]==0 then last=last-1 end
+            end
+            if n~=e.n then changes[e]=n end
+        end
+    end
+    if not p.boxed and p.board then
+        for _,it in ipairs(p.board.items) do
+            if it.sec==p.sec then
+                local total=0
+                for _,id in ipairs(it.ids) do
+                    local e=p.by_id[id]
+                    if e then total=total+(changes[e] or e.n) end
+                end
+                if total>p.d.loose then return false,"space" end
+            end
+        end
+    end
+    if not commit(changes,p.sec) then return false end
+    if not p.boxed then
+        for _,e in ipairs(entries) do store.separate[e.id]=nil end
+    end
+    return true
+end
+
+-- Each create_ammo returns its server object synchronously. Commit that
+-- packet only. A failed next packet and the remainder stay in the carton.
+local function issue(p,split,one)
+    local e=p.by_id[p.id]
+    local n=split and math.floor(e.n/2) or e.n
+    if one then n=math.min(n,p.d.native) end
+    if n<1 then return false end
+    if not grid.room(p.board,p.sec,1,math.ceil(n/p.d.native)) then return false,"space" end
+    local remaining=e.n
+    while n>0 do
+        local count=math.min(n,p.d.native)
+        if split and not commit({[e]=e.n-count},p.sec) then return false end
+        local ok,se=pcall(create,db.actor,p.sec,count)
+        if not ok or not se then
+            if split then e.object:ammo_set_count(e.n) end
+            if remaining~=e.n then store.weight(e.object); return true,"partial" end
+            return false
+        end
+        remaining=remaining-count
+        if split then
+            store.separate[se.id]=p.sec
+        else
+            store.write(e.id,e.key,p.sec,remaining)
+        end
+        n=n-count
+    end
+    if remaining==0 then release(e.id) elseif not split then store.weight(e.object) end
+    return true
+end
+
+function run(p,action,target)
+    if action=="pack" and not p.boxed then return fill(p) end
+    if action=="fill" then
+        local dest=p.by_id[target or p.id]
+        if dest and dest.box then return fill(p,dest) end
+    elseif action=="split" and not p.boxed then return issue(p,true)
+    elseif (action=="unpack" or action=="packet") and p.boxed then return issue(p,false,action=="packet")
+    elseif action=="merge" then return consolidate(p) end
+    return false
+end
+
+function stock(owner,obj)
+    if not owned(obj,owner) then return false end
+    local sec,n=obj:section(),obj:ammo_get_count()
+    if n~=cfg.ammo(sec).native then return false end
+    local se=carton(owner,sec,n)
+    if not se then return false end
+    if commit({[{id=obj:id(),object=obj,n=n}]=0},sec) then return true end
+    store.write(se.id,cfg.ammo(sec).shell,sec,0)
+    release(se.id)
+    return false
+end
