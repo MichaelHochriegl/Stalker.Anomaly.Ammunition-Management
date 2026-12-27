@@ -1,5 +1,7 @@
 -- LuaJIT integration with real RAX stacking, functors, GAMMA counter and Tetris layout.
 local gamma,project,prefix=arg[1],arg[2],arg[3]
+local sections=arg[4]=="sections"
+if prefix=="native" then prefix=nil end
 local portable=not gamma
 local mods=gamma and gamma.."/mods/"
 local grid=prefix=="pack_grid" and mods.."Pack-Grid-v0.18.0-alpha.5" or project
@@ -53,18 +55,24 @@ function SYS_GetParam(_,s,k,def)
     return fields[s] and fields[s][k] or def
 end
 local objects,servers,serial={}, {},10
+-- X-Ray returns a fresh userdata wrapper even for consecutive lookups of
+-- one item. Share the underlying state, never the Lua reference.
+local function forbid_equal() error("compared game wrappers with ==") end
+local function wrap(item)
+    if item then return setmetatable({},{__index=item,__newindex=item,__eq=forbid_equal}) end
+end
 local function owner(id,alive)
     local o={id=function() return id end,alive=function() return alive~=false end,
         position=noop,level_vertex_id=noop,game_vertex_id=noop,item_in_slot=noop}
     function o:iterate_inventory(fn)
-        for _,item in pairs(objects) do if item:parent()==self then fn(self,item) end end
+        for _,item in pairs(objects) do if item:parent()==self then fn(self,wrap(item)) end end
     end
     o.iterate_ruck=o.iterate_inventory
     return o
 end
 local actor=owner(0)
 db={actor=actor}
-level={object_by_id=function(id) return objects[id] end}
+level={object_by_id=function(id) return wrap(objects[id]) end}
 function alife_object(id) return servers[id] end
 local function move(o,dest)
     o.owner=dest
@@ -79,6 +87,7 @@ local function add(o,s,n,id)
         ammo_box_size=function() return fields[s].box_size end,
         ammo_get_count=function(self) return self.n end,
         ammo_set_count=function(self,x) if not self.fail then self.n=x end end}
+    it.name=it.section
     objects[id]=it
     servers[id]={id=id,section_name=it.section,parent_id=o:id()}
     return it
@@ -137,12 +146,13 @@ if portable then
         if IsItem("ammo",sec) then self.cnt:TextControl():SetText("x"..obj:ammo_get_count()) end
     end
 else
-    local raw=read(mods..(prefix and "Obriens_GAMMA_Overhaul_v1.6.2_FOMOD" or "G.A.M.M.A. Guns Have No Condition").."/gamedata/scripts/utils_ui.script")
+    local hd=prefix and not os.getenv("AMGT_STOCK_UI")
+    local raw=read(mods..(hd and "Obriens_GAMMA_Overhaul_v1.6.2_FOMOD" or "G.A.M.M.A. Guns Have No Condition").."/gamedata/scripts/utils_ui.script")
     for _,method in ipairs({"UICellContainer:FindSimilar","UICellContainer:GetCell_SEC","UICellItem:Add_Counter","UICellItem:HasChild"}) do
         local src=assert(raw:match("function "..method.."%b().-\nend\n"))
         setfenv(assert(loadstring(src)),setmetatable(utils_ui,{__index=_G}))()
     end
-    if prefix then module("rax_stacking_control",mods.."GAMMA-Mags-Reloaded-Priler-Fork/gamedata/scripts/rax_stacking_control.script") end
+    if hd then module("rax_stacking_control",mods.."GAMMA-Mags-Reloaded-Priler-Fork/gamedata/scripts/rax_stacking_control.script") end
     module("rax_dynamic_custom_functor",mods.."110- SortingPlus - RavenAscendant/gamedata/scripts/rax_dynamic_custom_functor.script").on_game_start()
 end
 setmetatable(cc,{__index=utils_ui.UICellContainer})
@@ -235,9 +245,8 @@ end
 local function use(o,action)
     local props=assert(gui.properties["DYN_FUNC_amgt_"..action])
     tick=tick+100
-    local function run(a) return gui:execute_functor(o,"actor_bag",unpack(a)) end
-    assert(run(props.precondition1),action)
-    return run(props.action)
+    assert(gui:execute_functor(wrap(o),"actor_bag",unpack(props.precondition1)),action)
+    return gui:execute_functor(portable and wrap(o) or o:id(),"actor_bag",unpack(props.action))
 end
 local function box_for(sec)
     for id,obj in pairs(objects) do
@@ -247,6 +256,141 @@ local function box_for(sec)
 end
 local function loose(sec)
     for _,o in pairs(objects) do if o:section()==sec then return o end end
+end
+-- Exercise the reported .45 ACP packet, then the actual carton rows.
+-- Bind the installed Sections properties alongside the AMGT actions.
+local function native_menu()
+    local ui=read(mods.."G.A.M.M.A. Accurate Defense Values/gamedata/scripts/ui_inventory.script")
+    for _,name in ipairs({"UIInventory:InitProperties","func_index"}) do
+        local src=assert(ui:match("function "..name.."%b().-\nend\n"))
+        setfenv(assert(loadstring(src)),setmetatable(ui_inventory,{__index=_G}))()
+    end
+    function spairs(t,cmp)
+        local keys={}
+        for k in pairs(t) do keys[#keys+1]=k end
+        table.sort(keys,function(a,b) return cmp(t,a,b) end)
+        local i=0
+        return function() i=i+1; if keys[i] then return keys[i],t[keys[i]] end end
+    end
+    GetCursorPosition=noop
+    function is_not_empty(t) return next(t)~=nil end
+    local labels
+    gui.item_props={Reset=function(_,pos,actions,names)
+        assert(#actions==#names)
+        labels=t2k_table(names)
+    end}
+    gui.Print,gui.PlaySND=noop,noop
+    gui.possible_kind={s_all=true}
+    if sections then
+        local dir=mods..(os.getenv("IT_TEST_SECTIONS") or "Inventory-Sections-v1.0.0-beta.1").."/gamedata/scripts/"
+        module("inventory_sections_layout",dir.."inventory_sections_layout.script")
+        inventory_sections_rules={pin=noop}
+        cc.inv_sections={live=true,groups={},placed={}}
+        function cc:IsShown() return true end
+        function cc:GetCell_ID(id) return self.cell[self.indx_id[id]] end
+        module("inventory_sections_controls",dir.."inventory_sections_controls.script").bind(gui)
+    end
+    return function(o)
+        tick=tick+100
+        labels={}
+        if sections then
+            local ci=cc:GetCell_ID(o:id())
+            if not prefix then
+                ci={ID=o:id(),section=o:section()}
+                cc.cell[1],cc.indx_id[o:id()]=ci,1
+            end
+            cc.inv_sections.placed[ci]={section=o:section(),base=inventory_sections_layout.category("w_ammo")}
+        end
+        gui:InitProperties(level.object_by_id(o:id()),"actor_bag")
+        if sections then assert(labels.st_invsec_pin and labels.st_invsec_assign) end
+        return labels
+    end
+end
+do
+    local menu=not portable and native_menu()
+    local sec="ammo_11.43x23_fmj"
+    local a=add(actor,sec,6,22827)
+    assert(not rawequal(level.object_by_id(22827),level.object_by_id(22827)))
+    rebuild()
+    if menu then
+        local rows=menu(a)
+        assert(rows.st_amgt_pack and rows.st_amgt_split and not rows.st_amgt_unpack)
+    end
+    assert(use(a,"pack"))
+    local box,n=box_for(sec)
+    assert(n==6)
+    rebuild()
+    if menu then
+        local rows=menu(box)
+        assert(rows.st_amgt_unpack and not rows.st_amgt_fill and not rows.st_amgt_packet)
+    end
+    add(actor,sec,14)
+    rebuild()
+    if menu then assert(menu(box).st_amgt_fill) end
+    assert(use(box,"fill"))
+    rebuild()
+    if menu then assert(menu(box).st_amgt_packet) end
+    assert(use(box,"packet"))
+    rebuild()
+    assert(use(box,"unpack") and check(sec)==20)
+    clear()
+    local full=objects[boxes.carton(actor,sec,105).id]
+    local partial=objects[boxes.carton(actor,sec,23).id]
+    add(actor,sec,9)
+    rebuild()
+    if menu then
+        local rows=menu(full)
+        assert(not rows.st_amgt_fill and rows.st_amgt_unpack and rows.st_amgt_combine)
+        assert(menu(partial).st_amgt_fill)
+    end
+    assert(use(partial,"combine") and check(sec)==137)
+    clear()
+    print("PASS fresh wrappers and .45 ACP loose, partial and full menus",prefix or "native",sections and "Sections" or "plain")
+end
+-- Replace either the clicked packet or another donor with an identical one
+-- while the board, id, type, actor and count all remain unchanged.
+do
+    local props=gui.properties.DYN_FUNC_amgt_pack
+    for _,id in ipairs({901,902}) do
+        local clicked=add(actor,fmj,7,901)
+        add(actor,fmj,7,902)
+        rebuild()
+        tick=tick+100
+        assert(gui:execute_functor(wrap(clicked),"actor_bag",unpack(props.precondition1)))
+        alife_release_id(id)
+        add(actor,fmj,7,id)
+        collectgarbage()
+        assert(not gui:execute_functor(level.object_by_id(901),"actor_bag",unpack(props.action)))
+        assert(check(fmj)==14 and not box_for(fmj))
+        clear()
+    end
+    local carton=objects[boxes.carton(actor,fmj,17).id]
+    rebuild()
+    local before=assert(boxes.inspect(wrap(carton)))
+    store.write(carton:id(),carton:section(),fmj,17)
+    assert(not boxes.same(before,boxes.inspect(wrap(carton))))
+    local saved={}
+    fire("save_state",saved)
+    before=assert(boxes.inspect(wrap(carton)))
+    fire("load_state",saved)
+    assert(not boxes.same(before,boxes.inspect(wrap(carton))))
+    local donor=add(actor,fmj,8)
+    rebuild()
+    local fill=gui.properties.DYN_FUNC_amgt_fill
+    tick=tick+100
+    assert(gui:execute_functor(wrap(carton),"actor_bag",unpack(fill.precondition1)))
+    donor.n=7
+    assert(not gui:execute_functor(wrap(carton),"actor_bag",unpack(fill.action)))
+    assert(store.read(carton:id(),carton:section()).n==17 and donor.n==7)
+    local cid=carton:id()
+    before=assert(boxes.inspect(wrap(carton)))
+    alife_release_id(cid)
+    carton=add(actor,shell,nil,cid)
+    store.write(cid,shell,fmj,17)
+    assert(not boxes.same(before,boxes.inspect(wrap(carton))))
+    servers[carton:id()].parent_id=stash:id()
+    assert(not boxes.inspect(wrap(carton)))
+    clear()
 end
 local a=add(actor,fmj,7)
 local b=add(actor,fmj,13)
@@ -325,7 +469,7 @@ fire("ActorMenu_on_item_drag_drop",other,box,1,1)
 assert(check(ap)==6 and store.read(id,shell).n==20)
 local more=add(actor,fmj,11)
 rebuild()
-fire("ActorMenu_on_item_drag_drop",more,box,1,1)
+fire("ActorMenu_on_item_drag_drop",wrap(more),wrap(box),1,1)
 assert(store.read(id,shell).n==31)
 if prefix then
     rebuild(3,1)

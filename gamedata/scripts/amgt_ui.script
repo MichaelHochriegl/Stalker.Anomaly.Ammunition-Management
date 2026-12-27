@@ -45,8 +45,13 @@ local function install_action(op)
             local sec=obj:section()
             if not cfg.cartons[sec] and not cfg.ammo(sec) then return false end
             local tick=time_global()
-            if not menu or menu.id~=obj:id() or menu.tick~=tick then
-                menu={id=obj:id(),tick=tick,mode=mode,plan=boxes.inspect(obj)}
+            if not menu or menu.id~=obj:id() or menu.mode~=mode or menu.tick~=tick then
+                local plan=boxes.inspect(obj)
+                -- Only the revalidated plan at click time may supply client objects.
+                if plan then
+                    for _,entry in pairs(plan.by_id) do entry.object=nil end
+                end
+                menu={id=obj:id(),tick=tick,mode=mode,plan=plan}
             end
             return visible(menu.plan,op)
         end,
@@ -64,7 +69,9 @@ local function drag(a,b,from,to)
     if not cfg.ammo(a:section()) or not cfg.cartons[b:section()] then return end
     local p=boxes.inspect(a)
     local dest=p and p.by_id[b:id()]
-    if dest and dest.box and rawequal(dest.object,b) and dest.n<p.d.capacity then
+    local parent=b:parent()
+    if dest and dest.box and dest.key==b:section() and parent and parent:id()==db.actor:id()
+        and dest.n<p.d.capacity and rawequal(dest.box,store.read(b:id(),dest.key)) then
         execute(p,"fill",b:id())
     end
 end

@@ -92,7 +92,7 @@ def validate(files, gamma):
             from .discover import discover
         else:
             from discover import discover
-        for profile in ("CUSTOM", "G.A.M.M.A"):
+        for profile in (os.getenv("AMGT_CUSTOM_PROFILE", "CUSTOM"), "G.A.M.M.A"):
             assert records == list(discover(gamma, profile)), f"Review definitions for {profile}"
     variants = ["[variants]"]
     patches = []
@@ -152,7 +152,7 @@ def exercise(payload, gamma, tetris):
         if not gamma:
             return
         subprocess.run(["luajit", ROOT / "tests/icons.lua", gamma, tetris], cwd=tmp, check=True)
-        profiles = [[], ["inventory_tetris"]]
+        profiles = [[], ["native", "sections"], ["inventory_tetris"], ["inventory_tetris", "sections"]]
         if (gamma / "mods/Pack-Grid-v0.18.0-alpha.5").is_dir():
             profiles.append(["pack_grid"])
         else:
@@ -167,6 +167,7 @@ def exercise(payload, gamma, tetris):
                 if test.returncode:
                     print(test.stdout.decode(errors="replace")[-6000:])
                     test.check_returncode()
+                assert b"PASS Inventory Tetris live menu rows and partial carton top-up" in test.stdout
                 assert b"PASS Inventory Tetris native and projected ammo areas" in test.stdout
                 print(order, hover, test.stdout.count(b"PASS "), "passes", flush=True)
 

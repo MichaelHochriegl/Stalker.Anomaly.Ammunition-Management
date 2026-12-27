@@ -38,7 +38,7 @@ for _,mode in ipairs({"stock","HD"}) do
     E._G=E
     local sys=E.ini_sys
     local function winning(filename)
-        for line in read(arg[1].."/profiles/"..(hd and "CUSTOM" or "G.A.M.M.A").."/modlist.txt"):gmatch("[^\n]+") do
+        for line in read(arg[1].."/profiles/"..(hd and (os.getenv("AMGT_CUSTOM_PROFILE") or "CUSTOM") or "G.A.M.M.A").."/modlist.txt"):gmatch("[^\n]+") do
             if line:sub(1,1)=="+" then
                 local path=mods..line:sub(2).."/gamedata/"..filename
                 local f=io.open(path,"rb")

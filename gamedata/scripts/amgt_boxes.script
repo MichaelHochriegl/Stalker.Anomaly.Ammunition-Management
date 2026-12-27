@@ -29,10 +29,15 @@ function carton(owner,sec,n)
     return se
 end
 
+-- Resolve the current client object for writes. Require the caller, live
+-- lookup and ALife to agree on section and owner, independently of userdata.
 local function owned(obj,owner)
-    local parent,se=obj:parent(),alife_object(obj:id())
-    return parent and parent:id()==owner:id() and se and se.parent_id==owner:id()
-        and se:section_name()==obj:section() and rawequal(obj,level.object_by_id(obj:id()))
+    local id,key,parent=obj:id(),obj:section(),obj:parent()
+    if not parent or parent:id()~=owner:id() then return end
+    local live,se=level.object_by_id(id),alife_object(id)
+    local current=live and live:parent()
+    if current and current:id()==owner:id() and live:id()==id and live:section()==key
+        and se and se.parent_id==owner:id() and se:section_name()==key then return live end
 end
 
 -- Bind one menu to the live actor, board, exact section and eligible donors.
@@ -44,22 +49,26 @@ function inspect(obj)
     local d=cfg.ammo(sec)
     if not d then return end
     local items,board=grid.snapshot()
-    if not items or not store.settled(items) or not rawequal(items[id],obj) then return end
+    if not items or not store.settled(items) or not items[id] or items[id]:section()~=key then return end
+    local parent=obj:parent()
+    if not parent or parent:id()~=db.actor:id() then return end
     local p={id=id,sec=sec,board=board,d=d,boxed=r~=nil,loose={},boxes={},by_id={}}
     for k,o in pairs(items) do
         local s=o:section()
         local box=cfg.cartons[s] and store.read(k,s)
-        if (s==sec or box and box.sec==sec) and grid.allowed(k,s) and owned(o,db.actor) then
-            local n=box and box.n or o:ammo_get_count()
-            if n>0 and (box or (o:ammo_box_size()==d.native and n<=d.native)) then
-                local entry={id=k,key=s,n=n,box=box,object=o}
+        local live=(s==sec or box and box.sec==sec) and grid.allowed(k,s) and owned(o,db.actor)
+        if live and live:id()==k then
+            local n=box and box.n or live:ammo_get_count()
+            if n>0 and (box or (live:ammo_box_size()==d.native and n<=d.native)) then
+                local entry={id=k,key=s,n=n,box=box,object=live,token=store.lifetime(k)}
                 local list=box and p.boxes or p.loose
                 list[#list+1]=entry
                 p.by_id[k]=entry
             end
         end
     end
-    if not p.by_id[id] then return end
+    local selected=p.by_id[id]
+    if not selected or (not r and obj:ammo_get_count()~=selected.n) then return end
     local function priority(a,b)
         if a.id==id or b.id==id then return a.id==id and b.id~=id end
         if a.n~=b.n then return a.n>b.n end
@@ -75,7 +84,7 @@ function same(old,p)
         or #old.loose~=#p.loose or #old.boxes~=#p.boxes then return false end
     for id,a in pairs(old.by_id) do
         local b=p.by_id[id]
-        if not b or b.key~=a.key or b.n~=a.n or not rawequal(a.object,b.object)
+        if not b or b.key~=a.key or b.n~=a.n or not rawequal(a.token,b.token)
             or not rawequal(a.box,b.box) then return false end
     end
     return true
@@ -217,7 +226,8 @@ function run(p,action,target)
 end
 
 function stock(owner,obj)
-    if not owned(obj,owner) then return false end
+    obj=owned(obj,owner)
+    if not obj then return false end
     local sec,n=obj:section(),obj:ammo_get_count()
     if n~=cfg.ammo(sec).native then return false end
     local se=carton(owner,sec,n)
