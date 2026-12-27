@@ -78,11 +78,51 @@ do
     local saved=data.inventory_tetris.items
     assert(saved[1].w==1 and saved[2].w==1 and saved[3].w==2)
     assert(saved[1].sec==fmj and saved[2].sec==buck and saved[3].sec==box and #drops==0)
+    -- Both native and overhauled menus must include the RAX actions.
+    -- Each lookup wraps the same underlying item in a new Lua object.
+    local rounds=6
+    E.amgt_config.cartons[box]={source=fmj,tare=.045}
+    E.amgt_config.ammo=function(sec)
+        if sec==fmj then return {shell=box,native=15,loose=60,capacity=150,mass=.01} end
+    end
+    E.amgt_config.accepts=function(shell,sec) return shell==box and sec==fmj end
+    E.amgt_store.write(3,box,fmj,147)
+    objs[1].ammo_get_count=function() return rounds end
+    objs[1].ammo_set_count=function(_,n) rounds=n end
+    objs[1].ammo_box_size=function() return 15 end
+    objs[3].set_weight=noop
+    E.level.object_by_id=function(id)
+        if objs[id] then return setmetatable({},{__index=objs[id]}) end
+    end
+    E.alife_object=function(id)
+        if objs[id] then return {parent_id=actor:id(),section_name=objs[id].section} end
+    end
+    gui.On_Item_Update=noop
+    gui:InitProperties(E.level.object_by_id(1),"actor_bag")
+    assert(menu.entries.st_amgt_pack and menu.entries.st_amgt_split and menu.entries.other_mod)
+    menu:OnHide()
+    gui:InitProperties(E.level.object_by_id(3),"actor_bag")
+    assert(menu.entries.st_amgt_unpack and menu.entries.st_amgt_packet and menu.entries.other_mod)
+    menu.clicked=assert(menu.entries.st_amgt_fill)
+    U.UICellProperties.OnListItemDbClicked(menu)
+    assert(rounds==3 and E.amgt_store.read(3,box).n==150)
+    print("PASS Inventory Tetris live menu rows and partial carton top-up")
     hide()
     print("PASS Inventory Tetris native and projected ammo areas")
 end
 ]=]
 -- Give the regression its own window pool and save state.
 local prefix=assert(result:match("^(.-)local sample_sections="))
+prefix=prefix:gsub("    E.amgt_ui.start%(%)",function() return [[
+    E.t2k_table=function(keys)
+        local out={}
+        for _,k in ipairs(keys) do out[k]=true end
+        return out
+    end
+    local rax=module("rax_dynamic_custom_functor")
+    execute(upstream("110- SortingPlus - RavenAscendant","scripts/rax_dynamic_custom_functor.script"),rax,"RAX")
+    rax.on_game_start()
+    E.amgt_ui.start()
+]] end,1)
 assert(loadstring(prefix..regression,"@tests/amgt_board.lua"))()
 assert(loadstring(result,"@tests/profile.lua"))()

@@ -3,6 +3,17 @@ local cfg=amgt_config
 local boxes,blocked,unreadable={},false,nil
 separate={}
 local issued={}
+
+-- X-Ray can wrap the same game object differently on every lookup. Keep
+-- identity only for the lifetime of a pending selection. Unregister retires
+-- the token even if the ID, section and count are immediately reused.
+local tokens=setmetatable({},{__mode="v"})
+function lifetime(id)
+    local token=tokens[id] or {}
+    tokens[id]=token
+    return token
+end
+
 -- The server owns spawned rounds immediately. Until the client catches up
 -- the apparent free space on the next menu can be stale.
 function receipt(se)
@@ -20,6 +31,7 @@ end
 local function load(data)
     local src=data.amgt_v1
     issued={}
+    tokens=setmetatable({},{__mode="v"})
     unreadable=src
     boxes,separate,blocked={},{},false
     if src==nil then return end
@@ -72,7 +84,10 @@ function start()
     RegisterScriptCallback("save_state",save)
     RegisterScriptCallback("load_state",load)
     RegisterScriptCallback("server_entity_on_unregister",function(se)
-        if se then boxes[se.id],separate[se.id],issued[se.id]=nil,nil,nil end
+        if se then
+            local id=se.id
+            boxes[id],separate[id],issued[id],tokens[id]=nil,nil,nil,nil
+        end
     end)
     RegisterScriptCallback("actor_on_item_take",weight)
     RegisterScriptCallback("game_object_on_net_spawn",function(obj)
